@@ -1,0 +1,227 @@
+name: Generate GPG Revocation Certificate
+
+on:
+  pull_request:
+    types: [opened]
+    branches:
+      - develop
+
+permissions:
+  contents: read
+
+jobs:
+  generate-revocation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Import GPG key and determine fingerprint
+        id: import-key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.OSSRH_GPG_PRIVATE_KEY }}
+          GNUPGHOME: ${{ runner.temp }}/gnupg
+        run: |
+          set -euo pipefail
+
+          mkdir -m 700 "$GNUPGHOME"
+
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          unset GPG_PRIVATE_KEY
+
+          # Identify primary secret keys (not signing subkeys).
+          mapfile -t FINGERPRINTS < <(
+            gpg --with-colons --list-secret-keys |
+            awk -F: '
+              $1 == "sec" { primary = 1; next }
+              primary && $1 == "fpr" {
+                print $10
+                primary = 0
+              }
+            '
+          )
+
+          if [[ ${#FINGERPRINTS[@]} -ne 1 ]]; then
+            echo "Expected exactly one primary secret key."
+            echo "Found ${#FINGERPRINTS[@]}."
+            exit 1
+          fi
+
+          FINGERPRINT="${FINGERPRINTS[0]}"
+
+          if [[ ! "$FINGERPRINT" =~ ^([[:xdigit:]]{40}|[[:xdigit:]]{64})$ ]]; then
+            echo "Invalid fingerprint returned by GPG."
+            exit 1
+          fi
+
+          echo "fingerprint=$FINGERPRINT" >> "$GITHUB_OUTPUT"
+
+          echo "Successfully imported GPG key."
+          echo "Fingerprint: $FINGERPRINT"
+
+      - name: Generate revocation certificate
+        env:
+          GPG_PASSPHRASE: ${{ secrets.OSSRH_GPG_PASSPHRASE }}
+          KEY_FINGERPRINT: ${{ steps.import-key.outputs.fingerprint }}
+          GNUPGHOME: ${{ runner.temp }}/gnupg
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import os
+          import subprocess
+
+          fingerprint = os.environ["KEY_FINGERPRINT"]
+          passphrase = os.environ.pop("GPG_PASSPHRASE")
+
+          temp_dir = os.environ["RUNNER_TEMP"]
+          passphrase_file = os.path.join(temp_dir, "gpg-passphrase")
+          output = os.path.join(temp_dir, "revocation.asc")
+
+          # Store passphrase in a temporary file accessible only to this user.
+          fd = os.open(
+              passphrase_file,
+              os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+              0o600
+          )
+
+          with os.fdopen(fd, "w") as file:
+              file.write(passphrase)
+
+          del passphrase
+
+          command = [
+              "gpg",
+              "--no-batch",
+              "--no-tty",
+              "--pinentry-mode", "loopback",
+              "--passphrase-file", passphrase_file,
+              "--command-fd", "0",
+              "--status-fd", "1",
+              "--armor",
+              "--output", output,
+              "--gen-revoke", fingerprint,
+          ]
+
+          process = subprocess.Popen(
+              command,
+              stdin=subprocess.PIPE,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+          )
+
+          description_sent = False
+
+          try:
+              for line in process.stdout:
+                  if not line.startswith("[GNUPG:] "):
+                      continue
+
+                  parts = line.strip().split(" ", 2)
+                  status = parts[1]
+                  prompt = parts[2] if len(parts) > 2 else ""
+
+                  if status == "GET_BOOL":
+                      if prompt in (
+                          "gen_revoke.okay",
+                          "ask_revocation_reason.okay",
+                      ):
+                          response = "y\n"
+                      else:
+                          raise RuntimeError(
+                              f"Unexpected confirmation prompt: {prompt}"
+                          )
+
+                  elif status == "GET_LINE":
+                      if prompt == "ask_revocation_reason.code":
+                          response = "1\n"
+                      elif prompt == "ask_revocation_reason.text":
+                          if not description_sent:
+                              response = "Signing key compromised\n"
+                              description_sent = True
+                          else:
+                              response = "\n"
+                      else:
+                          raise RuntimeError(
+                              f"Unexpected text prompt: {prompt}"
+                          )
+
+                  else:
+                      continue
+
+                  process.stdin.write(response)
+                  process.stdin.flush()
+
+              process.stdin.close()
+
+              return_code = process.wait()
+              error_output = process.stderr.read()
+
+              if return_code != 0:
+                  raise RuntimeError(
+                      f"GPG failed (exit {return_code}): {error_output}"
+                  )
+
+              if not os.path.isfile(output) or os.path.getsize(output) == 0:
+                  raise RuntimeError("Revocation certificate was not created")
+
+              print("Revocation certificate generated successfully.")
+
+          except Exception:
+              process.kill()
+              process.wait()
+              raise
+
+          finally:
+              process.stdout.close()
+              process.stderr.close()
+
+              if process.stdin and not process.stdin.closed:
+                  process.stdin.close()
+
+              if os.path.exists(passphrase_file):
+                  os.remove(passphrase_file)
+          PY
+
+      - name: Import revocation and export revoked public key
+        env:
+          KEY_FINGERPRINT: ${{ steps.import-key.outputs.fingerprint }}
+          GNUPGHOME: ${{ runner.temp }}/gnupg
+        run: |
+          set -euo pipefail
+
+          REVOCATION="$RUNNER_TEMP/revocation.asc"
+          PUBLIC_KEY="$RUNNER_TEMP/revoked-public-key.asc"
+
+          # Apply the revocation certificate to the temporary keyring.
+          gpg --batch --import "$REVOCATION"
+
+          # Export the public key with its revocation information.
+          gpg --batch --armor \
+            --output "$PUBLIC_KEY" \
+            --export "$KEY_FINGERPRINT"
+
+          if [[ ! -s "$PUBLIC_KEY" ]]; then
+            echo "Revoked public key export failed."
+            exit 1
+          fi
+
+          # Verify that GPG considers the primary key revoked.
+          if ! gpg --with-colons --list-keys "$KEY_FINGERPRINT" |
+               awk -F: '$1 == "pub" && $2 == "r" { found = 1 }
+                        END { exit !found }'; then
+            echo "GPG did not report the primary key as revoked."
+            exit 1
+          fi
+
+          echo "Successfully exported revoked public key."
+
+      - name: Upload revocation files
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpg-revocation-files
+          path: |
+            ${{ runner.temp }}/revocation.asc
+            ${{ runner.temp }}/revoked-public-key.asc
+          if-no-files-found: error
+          retention-days: 7
