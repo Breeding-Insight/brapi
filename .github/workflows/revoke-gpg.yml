@@ -1,4 +1,3 @@
-
 name: Generate GPG Revocation Certificate
 
 on:
@@ -12,14 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
-    env:
-      GNUPGHOME: ${{ runner.temp }}/gnupg
-
     steps:
       - name: Import GPG key and determine fingerprint
         id: import-key
         env:
           GPG_PRIVATE_KEY: ${{ secrets.OSSRH_GPG_PRIVATE_KEY }}
+          GNUPGHOME: ${{ runner.temp }}/gnupg
         run: |
           set -euo pipefail
 
@@ -62,6 +59,7 @@ jobs:
         env:
           GPG_PASSPHRASE: ${{ secrets.OSSRH_GPG_PASSPHRASE }}
           KEY_FINGERPRINT: ${{ steps.import-key.outputs.fingerprint }}
+          GNUPGHOME: ${{ runner.temp }}/gnupg
         run: |
           set -euo pipefail
 
@@ -185,6 +183,7 @@ jobs:
       - name: Import revocation and export revoked public key
         env:
           KEY_FINGERPRINT: ${{ steps.import-key.outputs.fingerprint }}
+          GNUPGHOME: ${{ runner.temp }}/gnupg
         run: |
           set -euo pipefail
 
