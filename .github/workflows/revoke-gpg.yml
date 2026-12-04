@@ -91,7 +91,7 @@ jobs:
 
           command = [
               "gpg",
-              "--batch",
+              "--no-batch",
               "--no-tty",
               "--pinentry-mode", "loopback",
               "--passphrase-file", passphrase_file,
