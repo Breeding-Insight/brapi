@@ -1,7 +1,10 @@
 name: Generate GPG Revocation Certificate
 
 on:
-  workflow_dispatch:
+  pull_request:
+    types: [opened]
+    branches:
+      - develop
 
 permissions:
   contents: read
