@@ -42,10 +42,20 @@ jobs:
           </settings>
           EOF
 
-      - name: Verify imported GPG key
+      - name: Test GPG signing
+        env:
+          GPG_PASSPHRASE: ${{ secrets.OSSRH_GPG_PASSPHRASE }}
         run: |
-          gpg --list-secret-keys --keyid-format LONG
-          gpg --fingerprint
+          echo "Test signing" > /tmp/test.txt
+          
+          printf '%s' "$GPG_PASSPHRASE" | \
+            gpg --batch \
+                --yes \
+                --pinentry-mode loopback \
+                --passphrase-fd 0 \
+                --local-user 3F5E60B9DF722C14 \
+                --armor \
+                --detach-sign /tmp/test.txt`
 
       - name: Import GPG key
         run: |
