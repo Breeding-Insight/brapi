@@ -55,7 +55,7 @@ jobs:
                 --passphrase-fd 0 \
                 --local-user 3F5E60B9DF722C14 \
                 --armor \
-                --detach-sign /tmp/test.txt`
+                --detach-sign /tmp/test.txt
 
       - name: Import GPG key
         run: |
