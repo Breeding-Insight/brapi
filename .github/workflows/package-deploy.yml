@@ -42,6 +42,15 @@ jobs:
           </settings>
           EOF
 
+      - name: Import GPG key
+        run: |
+          echo "${{ secrets.OSSRH_GPG_PRIVATE_KEY }}" | gpg --batch --yes --import
+          echo "allow-loopback-pinentry" >> ~/.gnupg/gpg-agent.conf
+          echo "pinentry-mode loopback" > ~/.gnupg/gpg.conf
+          gpgconf --kill gpg-agent
+          gpgconf --launch gpg-agent
+
+
       - name: Test GPG signing
         env:
           GPG_PASSPHRASE: ${{ secrets.OSSRH_GPG_PASSPHRASE }}
@@ -56,14 +65,6 @@ jobs:
                 --local-user 3F5E60B9DF722C14 \
                 --armor \
                 --detach-sign /tmp/test.txt
-
-      - name: Import GPG key
-        run: |
-          echo "${{ secrets.OSSRH_GPG_PRIVATE_KEY }}" | gpg --batch --yes --import
-          echo "allow-loopback-pinentry" >> ~/.gnupg/gpg-agent.conf
-          echo "pinentry-mode loopback" > ~/.gnupg/gpg.conf
-          gpgconf --kill gpg-agent
-          gpgconf --launch gpg-agent
 
       - name: Set GPG_TTY
         run: |
