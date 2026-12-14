@@ -42,6 +42,11 @@ jobs:
           </settings>
           EOF
 
+      - name: Verify imported GPG key
+        run: |
+          gpg --list-secret-keys --keyid-format LONG
+          gpg --fingerprint
+
       - name: Import GPG key
         run: |
           echo "${{ secrets.OSSRH_GPG_PRIVATE_KEY }}" | gpg --batch --yes --import
